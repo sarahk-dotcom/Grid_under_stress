@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>See the Grid Under Stress</title>
+<style>
+  :root{--mag:#9C005C;--teal:#00A6A9;--teald:#0E7C86;--gfl:#C2185B;--purp:#614877;--ink:#222;--bg:#f7f4f7;}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:Arial,Helvetica,sans-serif;color:var(--ink);background:var(--bg);}
+  .wrap{max-width:980px;margin:0 auto;padding:14px 14px 40px;}
+  h1{font-size:22px;color:var(--mag);margin:6px 0 2px;}
+  .sub{color:#555;margin:0 0 12px;font-size:14px;}
+  .card{background:#fff;border-radius:14px;box-shadow:0 3px 14px rgba(0,0,0,.08);padding:14px;margin-bottom:14px;}
+  .controls{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;}
+  .ctl{flex:1 1 240px;min-width:220px;}
+  .ctl label{font-weight:bold;font-size:14px;display:block;margin-bottom:6px;}
+  input[type=range]{width:100%;accent-color:var(--mag);height:26px;}
+  .toggle{display:flex;border:2px solid var(--mag);border-radius:10px;overflow:hidden;}
+  .toggle button{flex:1;border:0;padding:12px 6px;font-size:15px;font-weight:bold;background:#fff;color:var(--mag);cursor:pointer;}
+  .toggle button.active{color:#fff;}
+  #bGFM.active{background:var(--teald);border-color:var(--teald)}
+  #bGFL.active{background:var(--gfl)}
+  .val{font-size:13px;color:#555}
+  .readouts{display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin-top:4px;}
+  .status{font-size:20px;font-weight:bold;padding:8px 14px;border-radius:10px;color:#fff;display:inline-block;}
+  .big{font-size:40px;font-weight:bold;line-height:1;}
+  .muted{font-size:13px;color:#666;}
+  svg{width:100%;height:auto;display:block;}
+  canvas{width:100%;height:120px;display:block;background:#fbfbfe;border-radius:10px;}
+  .legend{font-size:12px;color:#666;margin-top:6px;}
+  footer{font-size:12px;color:#888;text-align:center;margin-top:10px;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>See the grid under stress</h1>
+  <p class="sub">Add renewable energy and weaken the grid — watch what happens to the voltage, and how grid-forming (GFM) and grid-following (GFL) inverters differ. Built from real MSc simulation data.</p>
+
+  <div class="card">
+    <div class="controls">
+      <div class="ctl">
+        <label>Inverter control</label>
+        <div class="toggle">
+          <button id="bGFM" class="active">GRID-FORMING (GFM)</button>
+          <button id="bGFL">GRID-FOLLOWING (GFL)</button>
+        </div>
+        <div class="val" id="ctlNote" style="margin-top:6px">GFM sets its own voltage &amp; frequency.</div>
+      </div>
+      <div class="ctl">
+        <label>Renewable generation: <span id="genLbl">1.0 pu</span></label>
+        <input id="gen" type="range" min="0" max="1" step="0.01" value="1"/>
+        <div class="val">0 = none · 1.0 pu = full rated output</div>
+      </div>
+      <div class="ctl">
+        <label>Grid strength (SCR): <span id="scrLbl">3</span></label>
+        <input id="scr" type="range" min="1" max="10" step="0.1" value="3"/>
+        <div class="val">10 = strong / stiff &nbsp;·&nbsp; 1 = ultra-weak / soft</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <svg id="scene" viewBox="0 0 1000 360" aria-label="grid schematic"></svg>
+    <div class="legend">Flowing dots = current. The spring is the grid impedance — it gets softer as the grid weakens. The bar at the PCC is the connection voltage.</div>
+  </div>
+
+  <div class="card">
+    <div class="readouts">
+      <div>
+        <div class="muted">PCC voltage</div>
+        <div class="big" id="vNum" style="color:var(--teald)">1.00 pu</div>
+      </div>
+      <div id="statusWrap"><span class="status" id="status" style="background:var(--teald)">Healthy</span></div>
+      <div style="flex:1 1 260px;min-width:240px">
+        <canvas id="wave" width="600" height="120"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <footer>MSc Individual Project · University of Aberdeen · Grid-forming vs grid-following converters in weak grids.</footer>
+</div>
+
+<script>
+(function(){
+  // ---- real study data: V(SCR, gen) ----
+  var SCRpts=[1,1.5,3,4,10];
+  var GENpts=[0,0.5,1.0];
+  var GFM=[[1.000,0.9859,0.9311],[1.000,0.9907,0.9546],[1.000,0.9964,0.9815],[1.000,0.9977,0.9875],[1.000,0.9997,0.9967]];
+  var GFL=[[1.0257,0.0,0.0],[1.0170,0.9089,0.0],[1.0084,0.9764,0.8997],[1.0063,0.9854,0.9439],[1.0025,0.9962,0.9873]];
+  function lerp(a,b,t){return a+(b-a)*t;}
+  function bracket(arr,v){var i=0;while(i<arr.length-2 && v>arr[i+1])i++;var t=(v-arr[i])/(arr[i+1]-arr[i]);return[i,Math.max(0,Math.min(1,t))];}
+  function Vof(grid,scr,gen){
+    var s=bracket(SCRpts,scr), g=bracket(GENpts,gen);
+    var v0=lerp(grid[s[0]][g[0]],grid[s[0]][g[1]],g[1]);
+    var v1=lerp(grid[s[0]+1][g[0]],grid[s[0]+1][g[1]],g[1]);
+    var v=lerp(v0,v1,s[1]);
+    return v<0.04?0:v;
+  }
+
+  var state={model:'GFM',gen:1.0,scr:3,V:1.0,phase:0};
+  var COL={teald:'#0E7C86',gfl:'#C2185B',mag:'#9C005C',amber:'#E08600',red:'#B00020',teal:'#00A6A9'};
+
+  function health(v){
+    if(v<0.5) return {c:COL.red,t:'Operating point lost (V → 0)'};
+    if(v<0.90) return {c:COL.red,t:'Unacceptable voltage'};
+    if(v<0.95) return {c:COL.amber,t:'Stressed — below ±5% limit'};
+    if(v>1.05) return {c:COL.amber,t:'Over-voltage'};
+    return {c:COL.teald,t:'Healthy'};
+  }
+
+  // ---- build SVG scene ----
+  var SVG='http://www.w3.org/2000/svg';
+  var scene=document.getElementById('scene');
+  function el(t,a){var e=document.createElementNS(SVG,t);for(var k in a)e.setAttribute(k,a[k]);return e;}
+  // static background groups
+  function build(){
+    scene.innerHTML='';
+    // wire baseline y=180
+    var y=180;
+    // sun
+    var sun=el('circle',{cx:60,cy:110,r:26,fill:'#F5B301'});scene.appendChild(sun);
+    for(var i=0;i<8;i++){var a=i*Math.PI/4;scene.appendChild(el('line',{x1:60+Math.cos(a)*30,y1:110+Math.sin(a)*30,x2:60+Math.cos(a)*40,y2:110+Math.sin(a)*40,stroke:'#F5B301','stroke-width':4}));}
+    // solar panel
+    scene.appendChild(el('rect',{x:30,y:150,width:64,height:44,rx:4,fill:'#1b3b6f'}));
+    for(var j=0;j<3;j++)scene.appendChild(el('line',{x1:30,y1:161+j*11,x2:94,y2:161+j*11,stroke:'#4f79b8','stroke-width':2}));
+    scene.appendChild(el('rect',{x:58,y:194,width:8,height:16,fill:'#555'}));
+    // turbine
+    scene.appendChild(el('rect',{x:120,y:120,width:8,height:90,fill:'#9aa'}));
+    var hub=el('circle',{cx:124,cy:120,r:7,fill:'#667'});scene.appendChild(hub);
+    var blades=el('g',{id:'blades',transform:'rotate(0 124 120)'});
+    for(var b=0;b<3;b++){var g=el('g',{transform:'rotate('+(b*120)+' 124 120)'});g.appendChild(el('path',{d:'M124,120 L128,70 L120,70 Z',fill:'#cdd'}));blades.appendChild(g);}
+    scene.appendChild(blades);
+    // wire nodes x positions
+    // inverter
+    scene.appendChild(el('rect',{x:250,y:150,width:120,height:60,rx:8,fill:COL.teal,id:'inv'}));
+    var invT=el('text',{x:310,y:178,fill:'#fff','font-size':16,'font-weight':'bold','text-anchor':'middle'});invT.textContent='Inverter';scene.appendChild(invT);
+    var invT2=el('text',{x:310,y:198,fill:'#fff','font-size':12,'text-anchor':'middle',id:'invSub'});invT2.textContent='voltage source';scene.appendChild(invT2);
+    // controller box above inverter
+    scene.appendChild(el('rect',{x:250,y:70,width:160,height:52,rx:8,fill:COL.teald,id:'ctlBox'}));
+    var ct=el('text',{x:330,y:92,fill:'#fff','font-size':15,'font-weight':'bold','text-anchor':'middle',id:'ctlTitle'});ct.textContent='GFM control';scene.appendChild(ct);
+    var ct2=el('text',{x:330,y:112,fill:'#fff','font-size':11,'text-anchor':'middle',id:'ctlSub'});ct2.textContent='droop: P→f, Q→V';scene.appendChild(ct2);
+    scene.appendChild(el('line',{x1:330,y1:122,x2:330,y2:150,stroke:'#888','stroke-width':3}));
+    // filter (small coil)
+    scene.appendChild(el('path',{d:'M400,180 q8,-16 16,0 q8,16 16,0 q8,-16 16,0',stroke:'#333','stroke-width':4,fill:'none'}));
+    var ff=el('text',{x:424,y:150,fill:'#555','font-size':12,'text-anchor':'middle'});ff.textContent='filter';scene.appendChild(ff);
+    // PCC node
+    scene.appendChild(el('circle',{cx:500,cy:180,r:9,fill:COL.mag}));
+    var pt=el('text',{x:500,y:150,fill:COL.mag,'font-size':14,'font-weight':'bold','text-anchor':'middle'});pt.textContent='PCC';scene.appendChild(pt);
+    // voltage bar at PCC
+    scene.appendChild(el('rect',{x:520,y:96,width:26,height:120,rx:4,fill:'#eee',stroke:'#ccc'}));
+    // band 0.95-1.05 within 0..1.1 mapped to bar (top=1.1,bottom=0)
+    var top=96,h=120; function ymap(v){return top+h*(1-v/1.1);}
+    scene.appendChild(el('rect',{x:520,y:ymap(1.05),width:26,height:ymap(0.95)-ymap(1.05),fill:'#dff0e5'}));
+    scene.appendChild(el('rect',{x:518,y:ymap(1.0),width:30,height:2,fill:'#9bbf9b'}));
+    scene.appendChild(el('rect',{x:522,y:ymap(0),width:22,height:0,rx:2,fill:COL.teald,id:'vbar'}));
+    // grid impedance spring (x 560->720)
+    scene.appendChild(el('path',{d:'',stroke:'#333','stroke-width':4,fill:'none',id:'spring'}));
+    var st=el('text',{x:640,y:150,fill:'#555','font-size':12,'text-anchor':'middle'});st.textContent='grid impedance';scene.appendChild(st);
+    // grid pylon
+    scene.appendChild(el('rect',{x:760,y:150,width:70,height:60,rx:6,fill:COL.mag}));
+    var gt=el('text',{x:795,y:186,fill:'#fff','font-size':16,'font-weight':'bold','text-anchor':'middle'});gt.textContent='GRID';scene.appendChild(gt);
+    // wires (behind dots): panel->inv, inv->filter->PCC->spring->grid
+    scene.appendChild(el('line',{x1:94,y1:180,x2:250,y2:180,stroke:'#bbb','stroke-width':6,id:'w1'}));
+    scene.appendChild(el('line',{x1:370,y1:180,x2:400,y2:180,stroke:'#bbb','stroke-width':6}));
+    scene.appendChild(el('line',{x1:448,y1:180,x2:500,y2:180,stroke:'#bbb','stroke-width':6}));
+    scene.appendChild(el('line',{x1:500,y1:180,x2:560,y2:180,stroke:'#bbb','stroke-width':6}));
+    scene.appendChild(el('line',{x1:720,y1:180,x2:760,y2:180,stroke:'#bbb','stroke-width':6}));
+    // current dots group
+    scene.appendChild(el('g',{id:'dots'}));
+  }
+  build();
+
+  function springPath(scr){
+    // softer (bigger amplitude, fewer coils) as scr small
+    var x0=560,x1=720,y=180; var amp=8+ (1/scr)*46; var coils=Math.max(3,Math.round(2+scr*0.7));
+    var seg=(x1-x0)/(coils*2); var d='M'+x0+','+y+' h'+seg*0.5;
+    var up=true;
+    for(var i=0;i<coils*2-1;i++){var x=x0+seg*0.5+seg*(i+1);d+=' L'+x+','+(y+(up?-amp:amp));up=!up;}
+    d+=' L'+x1+','+y; return d;
+  }
+
+  var dotPhase=0;
+  function draw(){
+    var v=state.V;
+    var hp=health(v);
+    // voltage bar
+    var top=96,h=120; function ymap(val){return top+h*(1-Math.max(0,Math.min(val,1.1))/1.1);}
+    var bar=document.getElementById('vbar');
+    var by=ymap(v), bh=ymap(0)-by;
+    bar.setAttribute('y',by); bar.setAttribute('height',Math.max(0,bh)); bar.setAttribute('fill',hp.c);
+    // spring
+    document.getElementById('spring').setAttribute('d',springPath(state.scr));
+    document.getElementById('spring').setAttribute('stroke', v<0.5?'#bbb':'#333');
+    // controller box + inverter labels
+    var cbox=document.getElementById('ctlBox'), ctitle=document.getElementById('ctlTitle'), csub=document.getElementById('ctlSub'), isub=document.getElementById('invSub'), inv=document.getElementById('inv');
+    if(state.model==='GFM'){cbox.setAttribute('fill',COL.teald);ctitle.textContent='GFM control';csub.textContent='droop: P→f, Q→V';isub.textContent='voltage source';inv.setAttribute('fill',COL.teal);}
+    else{cbox.setAttribute('fill',COL.gfl);ctitle.textContent='GFL control';csub.textContent='PLL: locks to grid';isub.textContent='current source';inv.setAttribute('fill',COL.teal);}
+    // current dots along the chain (density/speed ~ gen; stop if collapsed)
+    var dots=document.getElementById('dots'); dots.innerHTML='';
+    var flowing=v>0.5 && state.gen>0.02;
+    if(flowing){
+      var n=Math.round(4+state.gen*10);
+      var pts=[[94,250],[370,400],[448,500],[500,560],[720,760]]; // wire segments (x ranges at y=180)
+      for(var k=0;k<n;k++){
+        var frac=((dotPhase*0.6 + k/n)%1);
+        // map frac across whole chain length
+        var totseg=pts.length;var idx=Math.floor(frac*totseg);var local=(frac*totseg)-idx;
+        var seg=pts[idx];var x=seg[0]+(seg[1]-seg[0])*local;
+        var yy=180; if(idx===4){ // across spring: follow zigzag baseline
+        }
+        dots.appendChild(el('circle',{cx:x,cy:180,r:4,fill:hp.c,opacity:0.9}));
+      }
+    }
+    // readouts
+    document.getElementById('vNum').textContent=(v<0.04?'0.00':v.toFixed(3))+' pu';
+    document.getElementById('vNum').style.color=hp.c;
+    var stn=document.getElementById('status'); stn.textContent=hp.t; stn.style.background=hp.c;
+    // waveform
+    drawWave(v,hp.c);
+  }
+
+  var wc=document.getElementById('wave'), wx=wc.getContext('2d');
+  function drawWave(v,c){
+    var W=wc.width,H=wc.height;wx.clearRect(0,0,W,H);
+    wx.strokeStyle='#e6e6ef';wx.beginPath();wx.moveTo(0,H/2);wx.lineTo(W,H/2);wx.stroke();
+    wx.strokeStyle=c;wx.lineWidth=3;wx.beginPath();
+    var amp=(H/2-8)*Math.max(0,Math.min(v,1.1));
+    for(var x=0;x<=W;x+=2){var ph=(x/W)*Math.PI*6 + state.phase;var yv=H/2-Math.sin(ph)*amp;if(x===0)wx.moveTo(x,yv);else wx.lineTo(x,yv);}
+    wx.stroke();
+  }
+
+  function recompute(){
+    state.V=Vof(state.model==='GFM'?GFM:GFL,state.scr,state.gen);
+  }
+
+  // controls
+  document.getElementById('bGFM').onclick=function(){state.model='GFM';this.classList.add('active');document.getElementById('bGFL').classList.remove('active');document.getElementById('ctlNote').textContent='GFM sets its own voltage & frequency.';recompute();};
+  document.getElementById('bGFL').onclick=function(){state.model='GFL';this.classList.add('active');document.getElementById('bGFM').classList.remove('active');document.getElementById('ctlNote').textContent='GFL follows the grid using a PLL.';recompute();};
+  document.getElementById('gen').oninput=function(){state.gen=parseFloat(this.value);document.getElementById('genLbl').textContent=state.gen.toFixed(2)+' pu';recompute();};
+  document.getElementById('scr').oninput=function(){state.scr=parseFloat(this.value);document.getElementById('scrLbl').textContent=(state.scr>=10?'10':state.scr.toFixed(1));recompute();};
+
+  recompute();
+  function loop(){state.phase-=0.14;dotPhase+=0.006;var bl=document.getElementById('blades');if(bl)bl.setAttribute('transform','rotate('+(dotPhase*400%360)+' 124 120)');draw();requestAnimationFrame(loop);}
+  loop();
+})();
+</script>
+</body>
+</html>
